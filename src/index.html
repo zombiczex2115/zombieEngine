@@ -1,4 +1,4 @@
-html_content = """<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="UTF-8">
@@ -391,19 +391,20 @@ html_content = """<!DOCTYPE html>
   }
 
   .tabs {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     background: var(--bg-panel-2);
     border-bottom: 1px solid var(--border);
   }
 
   .tab-btn {
-    flex: 1;
+    min-width: 0;
     border: none;
     border-radius: 0;
     border-bottom: 2px solid transparent;
     background: transparent;
-    padding: 8px 6px;
-    font-size: 11.5px;
+    padding: 8px 2px;
+    font-size: 10px;
     justify-content: center;
   }
 
@@ -506,6 +507,108 @@ html_content = """<!DOCTYPE html>
   .swatch.active {
     outline: 2px solid #fff;
     outline-offset: 1px;
+  }
+
+  .character-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .character-editor-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .character-preview {
+    width: 76px;
+    height: 76px;
+    flex: 0 0 auto;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: repeating-conic-gradient(#1f2433 0% 25%, #161a26 0% 50%) 50% / 16px 16px;
+    image-rendering: pixelated;
+  }
+
+  .character-art-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 92px;
+    align-items: start;
+    gap: 10px;
+  }
+
+  canvas#characterGridCanvas {
+    display: block;
+    width: min(100%, 192px);
+    height: auto;
+    aspect-ratio: 1;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: repeating-conic-gradient(#1f2433 0% 25%, #161a26 0% 50%) 50% / 16px 16px;
+    cursor: crosshair;
+    image-rendering: pixelated;
+    touch-action: none;
+  }
+
+  canvas#characterGridCanvas:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .character-tools {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .character-tools .palette-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .character-tools button {
+    justify-content: center;
+    font-size: 11px;
+    padding: 5px 6px;
+  }
+
+  .character-swatch {
+    width: 100%;
+    min-width: 0;
+    height: 26px;
+    padding: 0;
+    border-radius: 4px;
+  }
+
+  .character-swatch.active {
+    outline: 2px solid #fff;
+    outline-offset: 1px;
+  }
+
+  .character-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px;
+    color: var(--text-muted);
+    background: var(--bg-input);
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .character-empty strong {
+    color: var(--text-main);
+    font-size: 13px;
+  }
+
+  .character-empty-actions {
+    display: flex;
+    gap: 6px;
   }
 
   /* EVENTS & C CODE */
@@ -697,6 +800,7 @@ html_content = """<!DOCTYPE html>
     <div id="right-panel">
       <div class="tabs">
         <button class="tab-btn active" data-tab="props">Właściwości</button>
+        <button class="tab-btn" data-tab="character">Postać</button>
         <button class="tab-btn" data-tab="sprite">Sprite 8×8</button>
         <button class="tab-btn" data-tab="events">Zdarzenia</button>
         <button class="tab-btn" data-tab="code">Kod C99</button>
@@ -846,7 +950,15 @@ html_content = """<!DOCTYPE html>
 
   function presetToMatrix(presetName, color = "#38bdf8") {
     const tpl = SPRITE_PRESETS[presetName] || SPRITE_PRESETS.empty;
-    return tpl.map(row => row.split("").map(ch => (ch === "#" ? color : "")));
+    return tpl.map(row => {
+      if (Array.isArray(row)) {
+        return row.map(ch => (ch ? color : ""));
+      }
+      if (typeof row === "string") {
+        return row.split("").map(ch => (ch === "#" ? color : ""));
+      }
+      return Array(8).fill("");
+    });
   }
 
   function cloneSprite(sprite) {
@@ -1216,14 +1328,81 @@ void on_collision(char* other_tag) {
       return compiled;
     }
 
-    // Extract update(float dt) and on_collision(char* other_tag)
-    const updateMatch = cSource.match(/void\s+update\s*\(\s*float\s+(\w+)\s*\)\s*\{([\s\S]*)\}/);
-    const colMatch = cSource.match(/void\s+on_collision\s*\(\s*char\s*\*\s*(\w+)\s*\)\s*\{([\s\S]*)\}/);
+    // Extract update(float dt) and on_collision(char* other_tag) without
+    // treating nested braces or a later function as part of the current body.
+    function extractFunction(signature) {
+      const signatureMatch = signature.exec(cSource);
+      if (!signatureMatch) return null;
+
+      const openingBrace = cSource.indexOf("{", signatureMatch.index);
+      if (openingBrace < 0) return null;
+
+      let depth = 0;
+      let quote = null;
+      let blockComment = false;
+      let lineComment = false;
+
+      for (let i = openingBrace; i < cSource.length; i++) {
+        const ch = cSource[i];
+        const next = cSource[i + 1];
+
+        if (lineComment) {
+          if (ch === "\n") lineComment = false;
+          continue;
+        }
+        if (blockComment) {
+          if (ch === "*" && next === "/") {
+            blockComment = false;
+            i++;
+          }
+          continue;
+        }
+        if (quote) {
+          if (ch === "\\\\" && i + 1 < cSource.length) {
+            i++;
+          } else if (ch === quote) {
+            quote = null;
+          }
+          continue;
+        }
+        if (ch === "/" && next === "/") {
+          lineComment = true;
+          i++;
+          continue;
+        }
+        if (ch === "/" && next === "*") {
+          blockComment = true;
+          i++;
+          continue;
+        }
+        if (ch === "\"" || ch === "'") {
+          quote = ch;
+          continue;
+        }
+        if (ch === "{") depth++;
+        if (ch === "}") {
+          depth--;
+          if (depth === 0) {
+            return {
+              param: signatureMatch[1],
+              body: cSource.slice(openingBrace + 1, i),
+              fullStart: signatureMatch.index,
+              fullEnd: i + 1
+            };
+          }
+        }
+      }
+      return null;
+    }
+
+    const updateMatch = extractFunction(/void\s+update\s*\(\s*float\s+(\w+)\s*\)/);
+    const colMatch = extractFunction(/void\s+on_collision\s*\(\s*char\s*\*\s*(\w+)\s*\)/);
 
     // Top-level variables outside functions
     let topSection = cSource;
-    if (updateMatch) topSection = topSection.replace(updateMatch[0], "");
-    if (colMatch) topSection = topSection.replace(colMatch[0], "");
+    for (const fn of [updateMatch, colMatch].filter(Boolean).sort((a, b) => b.fullStart - a.fullStart)) {
+      topSection = topSection.slice(0, fn.fullStart) + topSection.slice(fn.fullEnd);
+    }
 
     function translateCBlock(block) {
       return block
@@ -1238,8 +1417,8 @@ void on_collision(char* other_tag) {
     try {
       if (updateMatch) {
         compiled.hasUpdate = true;
-        const dtParam = updateMatch[1];
-        const bodyJs = translateCBlock(updateMatch[2]);
+        const dtParam = updateMatch.param;
+        const bodyJs = translateCBlock(updateMatch.body);
         const fnBody = `
           ${topJs}
           return function(${dtParam}, api) {
@@ -1258,8 +1437,8 @@ void on_collision(char* other_tag) {
 
       if (colMatch) {
         compiled.hasCollision = true;
-        const tagParam = colMatch[1];
-        const colBodyJs = translateCBlock(colMatch[2]);
+        const tagParam = colMatch.param;
+        const colBodyJs = translateCBlock(colMatch.body);
         const colFactory = new Function(`
           ${topJs}
           return function(${tagParam}, api) {
@@ -1424,7 +1603,10 @@ void on_collision(char* other_tag) {
       }, 60);
     } else {
       logMsg("Gratulacje! Ukończyłeś wszystkie poziomy w tym projekcie!", "log-ok");
-      stopPlayMode();
+      const completedRuntime = runtimeState;
+      setTimeout(() => {
+        if (isPlaying && runtimeState === completedRuntime) stopPlayMode();
+      }, 0);
     }
   }
 
@@ -1993,6 +2175,278 @@ void on_collision(char* other_tag) {
       document.getElementById("btnDelObj").addEventListener("click", deleteSelected);
     }
 
+    else if (activeTab === "character") {
+      if (isPlaying) {
+        box.innerHTML = `
+          <div class="character-empty">
+            <strong>Gra jest uruchomiona</strong>
+            <span>Zatrzymaj grę, aby zmienić wygląd postaci.</span>
+          </div>
+        `;
+        return;
+      }
+
+      const characters = lvl.objects.filter(o => o.tag === "player" || o.tag === "zombie");
+      if (!characters.length) {
+        box.innerHTML = `
+          <div class="character-empty">
+            <strong>Brak postaci na tym poziomie</strong>
+            <span>Dodaj gracza lub zombie, aby zacząć projektować jego wygląd.</span>
+            <div class="character-empty-actions">
+              <button id="characterAddPlayer">+ Gracz</button>
+              <button id="characterAddZombie">+ Zombie</button>
+            </div>
+          </div>
+        `;
+        document.getElementById("characterAddPlayer").addEventListener("click", () => {
+          document.getElementById("addPlayer").click();
+        });
+        document.getElementById("characterAddZombie").addEventListener("click", () => {
+          document.getElementById("addZombie").click();
+        });
+        return;
+      }
+
+      const selectedCharacter = characters.find(o => o.id === selectedId) || characters[0];
+      if (selectedCharacter.id !== selectedId) {
+        selectedId = selectedCharacter.id;
+        renderHierarchy();
+      }
+      selectedCharacter.sprite = cloneSprite(selectedCharacter.sprite);
+
+      const characterOptions = characters.map(o =>
+        `<option value="${escapeHtml(o.id)}" ${o.id === selectedCharacter.id ? "selected" : ""}>${escapeHtml(o.name)} (${escapeHtml(o.tag)})</option>`
+      ).join("");
+      const swatches = [
+        "#38bdf8", "#22c55e", "#facc15", "#ef4444", "#a855f7", "#f97316",
+        "#ffffff", "#94a3b8", "#334155", "#ec4899", "#14b8a6", "#0ea5e9"
+      ];
+
+      box.innerHTML = `
+        <div class="character-editor">
+          <div class="character-editor-heading">
+            <div style="min-width:0;flex:1;">
+              <div class="section-title">Edytor postaci</div>
+              <div style="font-size:11px;color:var(--text-muted);">Podgląd aktualizuje się podczas rysowania.</div>
+            </div>
+            <canvas id="characterPreview" class="character-preview" width="96" height="96" aria-label="Podgląd postaci"></canvas>
+          </div>
+
+          <div class="section-box">
+            <div class="field">
+              <label for="characterSelect">Postać na poziomie</label>
+              <select id="characterSelect">${characterOptions}</select>
+            </div>
+            <div class="field">
+              <label for="characterName">Nazwa</label>
+              <input type="text" id="characterName" value="${escapeHtml(selectedCharacter.name)}">
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="characterWidth">Szerokość</label>
+                <input type="number" id="characterWidth" min="1" max="256" value="${selectedCharacter.w}">
+              </div>
+              <div class="field">
+                <label for="characterHeight">Wysokość</label>
+                <input type="number" id="characterHeight" min="1" max="256" value="${selectedCharacter.h}">
+              </div>
+            </div>
+          </div>
+
+          <div class="section-box">
+            <div class="section-title">Projekt sprite'a 8×8</div>
+            <label class="checkbox-row" style="margin-bottom:8px;">
+              <input type="checkbox" id="characterUseSprite" ${selectedCharacter.useSprite ? "checked" : ""}>
+              Używaj sprite'a w grze
+            </label>
+            <div class="character-art-layout">
+              <canvas id="characterGridCanvas" width="192" height="192" tabindex="0" role="grid" aria-label="Siatka sprite'a 8 na 8. Użyj strzałek i spacji, aby rysować."></canvas>
+              <div class="character-tools">
+                <div class="palette-grid" role="group" aria-label="Paleta kolorów">
+                  ${swatches.map(color =>
+                    `<button type="button" class="character-swatch${!spriteEraser && spriteBrushColor === color ? " active" : ""}" data-character-color="${color}" style="background:${color}" aria-label="Kolor ${color}" aria-pressed="${!spriteEraser && spriteBrushColor === color}" title="${color}"></button>`
+                  ).join("")}
+                </div>
+                <button type="button" id="characterEraser" aria-pressed="${spriteEraser}">${spriteEraser ? "Pędzel" : "Gumka"}</button>
+                <button type="button" id="characterPresetHero">Gracz</button>
+                <button type="button" id="characterPresetZombie">Zombie</button>
+                <button type="button" id="characterClearSprite">Wyczyść</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const gridCanvas = document.getElementById("characterGridCanvas");
+      const gridCtx = gridCanvas.getContext("2d");
+      const previewCanvas = document.getElementById("characterPreview");
+      const previewCtx = previewCanvas.getContext("2d");
+      let cursorRow = 0;
+      let cursorCol = 0;
+
+      function drawCharacterPreview() {
+        previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+        if (selectedCharacter.useSprite) {
+          drawSprite(previewCtx, selectedCharacter.sprite, 0, 0, 96, 96);
+        } else {
+          previewCtx.fillStyle = selectedCharacter.color || "#38bdf8";
+          previewCtx.fillRect(0, 0, 96, 96);
+        }
+      }
+
+      function drawCharacterGrid() {
+        const cell = 24;
+        gridCtx.clearRect(0, 0, 192, 192);
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const color = selectedCharacter.sprite[r][c];
+            if (color) {
+              gridCtx.fillStyle = color;
+              gridCtx.fillRect(c * cell, r * cell, cell, cell);
+            }
+            gridCtx.strokeStyle = "rgba(255,255,255,0.16)";
+            gridCtx.strokeRect(c * cell, r * cell, cell, cell);
+          }
+        }
+        gridCtx.strokeStyle = "#ffffff";
+        gridCtx.lineWidth = 2;
+        gridCtx.strokeRect(cursorCol * cell + 1, cursorRow * cell + 1, cell - 2, cell - 2);
+        drawCharacterPreview();
+      }
+
+      function paintCharacterPixel(row, col) {
+        if (row < 0 || row > 7 || col < 0 || col > 7) return;
+        selectedCharacter.sprite[row][col] = spriteEraser ? "" : spriteBrushColor;
+        selectedCharacter.useSprite = true;
+        document.getElementById("characterUseSprite").checked = true;
+        cursorRow = row;
+        cursorCol = col;
+        drawCharacterGrid();
+      }
+
+      function paintCharacterAtPointer(event) {
+        const rect = gridCanvas.getBoundingClientRect();
+        const col = Math.floor(((event.clientX - rect.left) / rect.width) * 8);
+        const row = Math.floor(((event.clientY - rect.top) / rect.height) * 8);
+        paintCharacterPixel(row, col);
+      }
+
+      gridCanvas.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        pushUndo();
+        spritePainting = true;
+        gridCanvas.setPointerCapture(event.pointerId);
+        paintCharacterAtPointer(event);
+      });
+      gridCanvas.addEventListener("pointermove", (event) => {
+        if (spritePainting && event.buttons) paintCharacterAtPointer(event);
+      });
+      gridCanvas.addEventListener("pointerup", () => { spritePainting = false; });
+      gridCanvas.addEventListener("pointercancel", () => { spritePainting = false; });
+      gridCanvas.addEventListener("keydown", (event) => {
+        const directions = {
+          ArrowUp: [-1, 0],
+          ArrowDown: [1, 0],
+          ArrowLeft: [0, -1],
+          ArrowRight: [0, 1]
+        };
+        if (directions[event.code]) {
+          event.preventDefault();
+          cursorRow = Math.max(0, Math.min(7, cursorRow + directions[event.code][0]));
+          cursorCol = Math.max(0, Math.min(7, cursorCol + directions[event.code][1]));
+          drawCharacterGrid();
+        } else if (event.code === "Space" || event.code === "Enter") {
+          event.preventDefault();
+          pushUndo();
+          paintCharacterPixel(cursorRow, cursorCol);
+        }
+      });
+
+      document.getElementById("characterSelect").addEventListener("change", (event) => {
+        selectedId = event.target.value;
+        renderHierarchy();
+        renderInspector();
+      });
+
+      let nameUndoPushed = false;
+      document.getElementById("characterName").addEventListener("input", (event) => {
+        if (!nameUndoPushed) {
+          pushUndo();
+          nameUndoPushed = true;
+        }
+        selectedCharacter.name = event.target.value;
+        renderHierarchy();
+        const option = [...document.querySelector("#characterSelect").options]
+          .find(item => item.value === selectedCharacter.id);
+        if (option) option.textContent = `${selectedCharacter.name} (${selectedCharacter.tag})`;
+      });
+
+      const bindCharacterSize = (id, key) => {
+        document.getElementById(id).addEventListener("change", (event) => {
+          pushUndo();
+          const value = Number(event.target.value);
+          selectedCharacter[key] = Math.max(1, Math.min(256, Number.isFinite(value) ? value : 1));
+          event.target.value = String(selectedCharacter[key]);
+        });
+      };
+      bindCharacterSize("characterWidth", "w");
+      bindCharacterSize("characterHeight", "h");
+
+      document.getElementById("characterUseSprite").addEventListener("change", (event) => {
+        pushUndo();
+        selectedCharacter.useSprite = event.target.checked;
+        drawCharacterGrid();
+        renderHierarchy();
+      });
+
+      box.querySelectorAll(".character-swatch").forEach(button => {
+        button.addEventListener("click", () => {
+          spriteEraser = false;
+          spriteBrushColor = button.dataset.characterColor;
+          box.querySelectorAll(".character-swatch").forEach(swatch => {
+            const active = swatch === button;
+            swatch.classList.toggle("active", active);
+            swatch.setAttribute("aria-pressed", String(active));
+          });
+          const eraser = document.getElementById("characterEraser");
+          eraser.textContent = "Gumka";
+          eraser.setAttribute("aria-pressed", "false");
+        });
+      });
+      document.getElementById("characterEraser").addEventListener("click", (event) => {
+        spriteEraser = !spriteEraser;
+        event.currentTarget.textContent = spriteEraser ? "Pędzel" : "Gumka";
+        event.currentTarget.setAttribute("aria-pressed", String(spriteEraser));
+      });
+
+      document.getElementById("characterPresetHero").addEventListener("click", () => {
+        pushUndo();
+        selectedCharacter.sprite = presetToMatrix("hero", "#38bdf8");
+        selectedCharacter.color = "#38bdf8";
+        selectedCharacter.useSprite = true;
+        drawCharacterGrid();
+        renderHierarchy();
+      });
+      document.getElementById("characterPresetZombie").addEventListener("click", () => {
+        pushUndo();
+        selectedCharacter.sprite = presetToMatrix("zombie", "#22c55e");
+        selectedCharacter.color = "#22c55e";
+        selectedCharacter.useSprite = true;
+        drawCharacterGrid();
+        renderHierarchy();
+      });
+      document.getElementById("characterClearSprite").addEventListener("click", () => {
+        pushUndo();
+        selectedCharacter.sprite = presetToMatrix("empty");
+        selectedCharacter.useSprite = false;
+        document.getElementById("characterUseSprite").checked = false;
+        drawCharacterGrid();
+        renderHierarchy();
+      });
+
+      drawCharacterGrid();
+    }
+
     else if (activeTab === "sprite") {
       const swatches = [
         "#38bdf8", "#22c55e", "#facc15", "#ef4444", "#a855f7", "#f97316",
@@ -2499,16 +2953,52 @@ function spawnFx(x, y, color, n=8) {
 
 function compileC(code) {
   if (!code || !code.trim()) return {};
-  const u = code.match(/void\\s+update\\s*\\(\\s*float\\s+(\\w+)\\s*\\)\\s*\\{([\\s\\S]*)\\}/);
-  const col = code.match(/void\\s+on_collision\\s*\\(\\s*char\\s*\\*\\s*(\\w+)\\s*\\)\\s*\\{([\\s\\S]*)\\}/);
+  function extractFunction(signature) {
+    const match = signature.exec(code);
+    if (!match) return null;
+    const openingBrace = code.indexOf("{", match.index);
+    if (openingBrace < 0) return null;
+
+    let depth = 0, quote = null, lineComment = false, blockComment = false;
+    for (let i = openingBrace; i < code.length; i++) {
+      const ch = code[i], next = code[i + 1];
+      if (lineComment) {
+        if (ch === "\\n") lineComment = false;
+        continue;
+      }
+      if (blockComment) {
+        if (ch === "*" && next === "/") { blockComment = false; i++; }
+        continue;
+      }
+      if (quote) {
+        if (ch === "\\\\" && i + 1 < code.length) i++;
+        else if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "/" && next === "/") { lineComment = true; i++; continue; }
+      if (ch === "/" && next === "*") { blockComment = true; i++; continue; }
+      if (ch === "\\"" || ch === "'") { quote = ch; continue; }
+      if (ch === "{") depth++;
+      if (ch === "}" && --depth === 0) {
+        return { param: match[1], body: code.slice(openingBrace + 1, i), start: match.index, end: i + 1 };
+      }
+    }
+    return null;
+  }
+  const u = extractFunction(/void\\s+update\\s*\\(\\s*float\\s+(\\w+)\\s*\\)/);
+  const col = extractFunction(/void\\s+on_collision\\s*\\(\\s*char\\s*\\*\\s*(\\w+)\\s*\\)/);
   let top = code;
-  if (u) top = top.replace(u[0], "");
-  if (col) top = top.replace(col[0], "");
+  for (const fn of [u, col].filter(Boolean).sort((a, b) => b.start - a.start)) {
+    top = top.slice(0, fn.start) + top.slice(fn.end);
+  }
   const tr = s => s.replace(/\\/\\/.*$/gm,"").replace(/\\b(int|float|double|bool|char\\s*\\*)\\s+/g,"let ");
   const topJs = tr(top);
+  const buildFunction = fn => new Function(
+    topJs + "\\nreturn function(" + fn.param + ", api){ const {move,set_pos,set_vel,set_vel_x,set_vel_y,jump,key_down,key_pressed,spawn_bullet,add_score,destroy_self,set_color,print,play_sfx,next_level,respawn}=api;\\n" + tr(fn.body) + "\\n};"
+  )();
   return {
-    upd: u ? new Function(topJs + "\\nreturn function(" + u[1] + ", api){ const {move,set_pos,set_vel,set_vel_x,set_vel_y,jump,key_down,key_pressed,spawn_bullet,add_score,destroy_self,set_color,print,play_sfx,next_level,respawn}=api;\\n" + tr(u[2]) + "\\n};")() : null,
-    col: col ? new Function(topJs + "\\nreturn function(" + col[1] + ", api){ const {move,set_pos,set_vel,set_vel_x,set_vel_y,jump,key_down,key_pressed,spawn_bullet,add_score,destroy_self,set_color,print,play_sfx,next_level,respawn}=api;\\n" + tr(col[2]) + "\\n};")() : null
+    upd: u ? buildFunction(u) : null,
+    col: col ? buildFunction(col) : null
   };
 }
 
@@ -2545,9 +3035,19 @@ function makeApi(ent) {
     print:(m)=>console.log("[C]",m),
     play_sfx:()=>{},
     next_level:()=>{
-      if(transitioning)return; transitioning=true;
-      if(levelIdx+1<PROJECT.levels.length){levelIdx++;loadLevel(levelIdx);}
-      else {alert("Koniec gry! Wynik: "+score);levelIdx=0;score=0;document.getElementById("score").textContent="0";loadLevel(0);}
+      if(transitioning)return;
+      transitioning=true;
+      if(levelIdx+1<PROJECT.levels.length){
+        const nextIdx=levelIdx+1;
+        setTimeout(()=>{levelIdx=nextIdx;loadLevel(levelIdx);},0);
+      } else {
+        setTimeout(()=>{
+          alert("Koniec gry! Wynik: "+score);
+          levelIdx=0;score=0;
+          document.getElementById("score").textContent="0";
+          loadLevel(0);
+        },0);
+      }
     },
     respawn:()=>{ent.x=ent.spawnX;ent.y=ent.spawnY;ent.vx=0;ent.vy=0;}
   };
@@ -2601,7 +3101,7 @@ function loop(now){
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-<\\/script></body></html>`;
+<\/script></body></html>`;
     const blob = new Blob([standaloneHtml], { type: "text/html" });
     downloadBlob(blob, "zombie-engine-v00.3-game.html");
     logMsg("Wyeksportowano samodzielną grę HTML (wersja v00.3).", "log-ok");
@@ -2640,9 +3140,3 @@ requestAnimationFrame(loop);
 </script>
 </body>
 </html>
-"""
-
-with open("zombie-engine-v00.3.html", "w", encoding="utf-8") as f:
-    f.write(html_content)
-
-print("Saved zombie-engine-v00.3.html, bytes:", len(html_content))
